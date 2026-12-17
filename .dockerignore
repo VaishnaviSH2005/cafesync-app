@@ -1,0 +1,14 @@
+node_modules
+.next
+.next-*
+.data
+.env*
+docker/.env
+src/generated
+coverage
+tests
+test-results
+playwright-report
+*.log
+*.tsbuildinfo
+print-agent/config.json

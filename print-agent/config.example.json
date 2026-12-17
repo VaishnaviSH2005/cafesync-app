@@ -1,0 +1,8 @@
+{
+  "server": "https://app.yourdomain.com",
+  "intervalMs": 3000,
+  "printers": [
+    { "token": "cpa_paste_the_token_for_your_bill_printer", "type": "lan", "host": "192.168.1.50", "port": 9100 },
+    { "token": "cpa_paste_the_token_for_your_kitchen_printer", "type": "windows", "share": "\\localhost\KITCHEN" }
+  ]
+}

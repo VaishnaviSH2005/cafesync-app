@@ -1,0 +1,84 @@
+# Production stack. Run from the project folder:
+#   docker compose -f docker/compose.prod.yml --env-file docker/.env up -d --build
+# See docs/DEPLOY.md.
+name: cafeos-prod
+
+x-database-urls: &database-urls
+  DATABASE_URL: postgresql://cafeos_app:${CAFEOS_APP_PASSWORD:?set in docker/.env}@postgres:5432/cafeos
+  ADMIN_DATABASE_URL: postgresql://cafeos_admin:${CAFEOS_ADMIN_PASSWORD:?set in docker/.env}@postgres:5432/cafeos
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in docker/.env}
+      CAFEOS_ADMIN_PASSWORD: ${CAFEOS_ADMIN_PASSWORD}
+      CAFEOS_APP_PASSWORD: ${CAFEOS_APP_PASSWORD}
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    healthcheck:
+      # -h 127.0.0.1: only healthy once first-time setup has finished and the server is listening.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d cafeos"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # Applies database changes, then exits. The app starts only after it succeeds.
+  migrate:
+    build: { context: .., target: tools }
+    image: cafeos-tools
+    environment: *database-urls
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  app:
+    build:
+      context: ..
+      target: app
+      args:
+        NEXT_PUBLIC_APP_URL: ${APP_URL:?set in docker/.env}
+    image: cafeos-app
+    restart: unless-stopped
+    environment:
+      <<: *database-urls
+      AUTH_SECRET: ${AUTH_SECRET:?set in docker/.env}
+      AUTH_URL: ${APP_URL}
+      AUTH_TRUST_HOST: "true"
+      SECRETS_KEY: ${SECRETS_KEY:?set in docker/.env}
+      CRON_SECRET: ${CRON_SECRET:?set in docker/.env}
+      NOTIFY_WEBHOOK_URL: ${NOTIFY_WEBHOOK_URL:-}
+      NOTIFY_WEBHOOK_TOKEN: ${NOTIFY_WEBHOOK_TOKEN:-}
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-3000}:3000" # only Nginx on this server can reach it
+    volumes:
+      - uploads:/data/uploads
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "5" } }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Sends owners their daily summary at 22:30 IST (17:00 UTC).
+  cron:
+    image: alpine:3.21
+    restart: unless-stopped
+    environment:
+      CRON_SECRET: ${CRON_SECRET}
+    command:
+      - sh
+      - -c
+      - |
+        echo '0 17 * * * wget -qO- --header="Authorization: Bearer '"$$CRON_SECRET"'" --post-data="" http://app:3000/api/cron/daily-summary' | crontab -
+        exec crond -f -l 8
+    depends_on: [app]
+
+  # Not used by the app yet; start with `--profile redis` if you add something that needs it.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    profiles: [redis]
+
+volumes:
+  pg:
+  uploads:

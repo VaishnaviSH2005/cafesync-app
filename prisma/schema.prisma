@@ -1,0 +1,1076 @@
+// CafeOS data model.
+//
+// Conventions
+//  - Money is stored as integers in paise (₹1 = 100 paise). Percentages are basis points (5% = 500).
+//  - Every tenant-owned table carries `cafeId`. Its DB default reads the `app.cafe_id` session
+//    setting, so nested writes inherit the tenant automatically, and Row-Level Security
+//    (see prisma/migrations/*_rls) guarantees a row can never belong to a different tenant.
+//  - Soft delete via `deletedAt` where users may need an undo (items, categories, tables…).
+//  - Uniqueness that must ignore soft-deleted rows is enforced by partial unique indexes in the
+//    RLS/constraints migration, not here.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum CafeStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum Role {
+  SUPER_ADMIN
+  OWNER
+  MANAGER
+  STAFF
+}
+
+enum StaffPreset {
+  CASHIER
+  WAITER
+  KITCHEN
+  CUSTOM
+}
+
+enum TableShape {
+  ROUND
+  SQUARE
+  RECT
+}
+
+enum ReservationStatus {
+  PENDING // guest asked; the café has not answered yet
+  CONFIRMED
+  DECLINED
+  CANCELLED // by the guest
+  SEATED
+  NO_SHOW
+  COMPLETED
+}
+
+enum TableStatus {
+  FREE
+  OCCUPIED
+  AWAITING_BILL
+}
+
+enum SessionStatus {
+  OPEN
+  BILLING
+  CLOSED
+}
+
+enum OrderStatus {
+  PENDING_CONFIRMATION
+  NEW
+  PREPARING
+  READY
+  SERVED
+  CANCELLED
+}
+
+enum OrderItemStatus {
+  NEW
+  PREPARING
+  READY
+  SERVED
+  CANCELLED
+}
+
+enum OrderSource {
+  CUSTOMER
+  STAFF
+}
+
+enum Diet {
+  VEG
+  NON_VEG
+  EGG
+}
+
+enum BillStatus {
+  OPEN
+  PAID
+  VOID
+}
+
+enum DiscountType {
+  NONE
+  PERCENT
+  FLAT
+}
+
+enum PaymentMode {
+  CASH
+  UPI
+  CARD
+  RAZORPAY
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum DocType {
+  FSSAI
+  GST
+  PAN
+  TRADE_LICENCE
+  ID_PROOF
+  OTHER
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  GRACE
+  EXPIRED
+  CANCELLED
+}
+
+enum InvoiceStatus {
+  DUE
+  PAID
+  VOID
+}
+
+enum TicketStatus {
+  OPEN
+  PENDING
+  RESOLVED
+  CLOSED
+}
+
+enum ServiceRequestType {
+  CALL_WAITER
+  REQUEST_BILL
+  PAID_UPI
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  WHATSAPP
+  IN_APP
+}
+
+enum NotificationStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+enum PrintJobStatus {
+  QUEUED
+  CLAIMED
+  DONE
+  FAILED
+}
+
+enum PrinterKind {
+  THERMAL_80
+  THERMAL_58
+  A4
+}
+
+enum PrinterConnection {
+  AGENT
+  BROWSER
+}
+
+enum OtpPurpose {
+  REGISTER
+  LOGIN
+  RESET
+  RESERVE
+}
+
+// ───────────────────────────── Platform (global, not tenant-scoped) ─────────────────────────────
+
+model Plan {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  code         String   @unique // TRIAL | BASIC | PRO
+  name         String
+  pricePaise   Int      @default(0)
+  intervalDays Int      @default(30)
+  trialDays    Int      @default(0)
+  maxTables    Int      @default(10)
+  maxStaff     Int      @default(3)
+  maxMenuItems Int      @default(100)
+  features     Json     @default("{}")
+  isActive     Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Announcement {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  title       String
+  body        String
+  audience    Json      @default("{}") // e.g. { "plans": ["PRO"], "cities": ["Davangere"] }
+  publishedAt DateTime?
+  expiresAt   DateTime?
+  createdById String?   @db.Uuid
+  createdAt   DateTime  @default(now())
+}
+
+model PlatformSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+/// One-time passwords for phone verification (registration, login, reset). Hashed at rest.
+model OtpCode {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  phone      String
+  purpose    OtpPurpose
+  codeHash   String
+  attempts   Int        @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime   @default(now())
+
+  @@index([phone, purpose, createdAt])
+}
+
+/// Autosaved multi-step registration form (before a Cafe row exists).
+model RegistrationDraft {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tokenHash String   @unique
+  step      Int      @default(0)
+  data      Json     @default("{}")
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ───────────────────────────── Tenant root ─────────────────────────────
+
+model Cafe {
+  id              String     @id @default(uuid(7)) @db.Uuid
+  slug            String     @unique
+  name            String
+  tagline         String?
+  logoUrl         String?
+  coverUrl        String?
+  cuisines        String[]
+  status          CafeStatus @default(PENDING)
+  statusReason    String?
+  statusChangedAt DateTime?
+  approvedAt      DateTime?
+  submittedAt     DateTime?
+
+  // Address
+  city        String  @default("Davangere")
+  pincode     String?
+  locality    String?
+  landmark    String?
+  addressLine String?
+  latitude    Float?
+  longitude   Float?
+
+  // Contact
+  phones       String[]
+  email        String?
+  social       Json     @default("{}")
+  openingHours Json     @default("{}")
+
+  // Legal
+  fssai String?
+  gstin String?
+  pan   String?
+
+  // Operations
+  services         String[]    @default(["DINE_IN"])
+  gstInclusive     Boolean     @default(true)
+  serviceChargeBps Int         @default(0)
+  printerType      PrinterKind @default(THERMAL_80)
+  timezone         String      @default("Asia/Kolkata")
+
+  // Branding / ordering rules / feature flags
+  accentColor  String  @default("#9B1B30")
+  theme        Json    @default("{}")
+  settings     Json    @default("{}") // auto-accept, ordering on/off, min order, geo-fence, etc.
+  featureFlags Json    @default("{}")
+  customDomain String? @unique
+
+  groupId String? @db.Uuid // future multi-branch ("cafe group")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  users           User[]
+  documents       CafeDocument[]
+  subscriptions   Subscription[]
+  invoices        Invoice[]
+  zones           Zone[]
+  photos          CafePhoto[]
+  reservations    Reservation[]
+  tables          Table[]
+  sessions        TableSession[]
+  categories      MenuCategory[]
+  items           MenuItem[]
+  variants        ItemVariant[]
+  modifierGroups  ModifierGroup[]
+  modifiers       Modifier[]
+  itemModGroups   MenuItemModifierGroup[]
+  orders          Order[]
+  orderItems      OrderItem[]
+  orderItemMods   OrderItemModifier[]
+  bills           Bill[]
+  payments        Payment[]
+  coupons         Coupon[]
+  customers       Customer[]
+  feedback        Feedback[]
+  shifts          StaffShift[]
+  printers        PrinterConfig[]
+  printJobs       PrintJob[]
+  tickets         SupportTicket[]
+  ticketMessages  TicketMessage[]
+  notifications   Notification[]
+  auditLogs       AuditLog[]
+  serviceRequests ServiceRequest[]
+  priceHistory    PriceHistory[]
+  counters        Counter[]
+
+  @@index([status, city])
+  @@index([createdAt])
+}
+
+model CafeDocument {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  cafeId     String    @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  type       DocType
+  storageKey String // private object key; served only through signed URLs
+  fileName   String
+  mimeType   String
+  sizeBytes  Int
+  verifiedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  cafe Cafe @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId, type])
+}
+
+model User {
+  id              String      @id @default(uuid(7)) @db.Uuid
+  /// NULL only for SUPER_ADMIN accounts.
+  cafeId          String?     @db.Uuid
+  email           String      @unique
+  phone           String?     @unique
+  name            String
+  passwordHash    String
+  role            Role
+  preset          StaffPreset @default(CUSTOM)
+  /// Explicit permission keys for STAFF (OWNER/MANAGER permissions are derived from role).
+  permissions     String[]
+  isActive        Boolean     @default(true)
+  phoneVerifiedAt DateTime?
+  lastLoginAt     DateTime?
+  /// Bumped on password reset / suspension so existing JWTs can be rejected.
+  tokenVersion    Int         @default(0)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  deletedAt       DateTime?
+
+  cafe         Cafe?           @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  shifts       StaffShift[]
+  auditLogs    AuditLog[]      @relation("AuditActor")
+  tickets      SupportTicket[]
+  priceChanges PriceHistory[]
+
+  @@index([cafeId, role])
+}
+
+// ───────────────────────────── Subscriptions & billing (our own) ─────────────────────────────
+
+model Subscription {
+  id          String             @id @default(uuid(7)) @db.Uuid
+  cafeId      String             @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  planId      String             @db.Uuid
+  status      SubscriptionStatus @default(TRIALING)
+  startsAt    DateTime           @default(now())
+  expiresAt   DateTime
+  graceDays   Int                @default(3)
+  cancelledAt DateTime?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  cafe     Cafe      @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  plan     Plan      @relation(fields: [planId], references: [id])
+  invoices Invoice[]
+
+  @@index([cafeId, status])
+  @@index([expiresAt])
+}
+
+model Invoice {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  cafeId         String        @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  subscriptionId String?       @db.Uuid
+  number         String        @unique
+  amountPaise    Int
+  taxPaise       Int           @default(0)
+  status         InvoiceStatus @default(DUE)
+  issuedAt       DateTime      @default(now())
+  dueAt          DateTime?
+  paidAt         DateTime?
+  meta           Json          @default("{}")
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  cafe         Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id])
+
+  @@index([cafeId, status])
+}
+
+// ───────────────────────────── Floor: zones, tables, sessions ─────────────────────────────
+
+model Zone {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  cafeId    String    @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  name      String // AC, Garden, Terrace…  (unique per cafe among live rows)
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  cafe   Cafe    @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  tables Table[]
+
+  @@index([cafeId])
+}
+
+model Table {
+  id        String      @id @default(uuid(7)) @db.Uuid
+  cafeId    String      @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  zoneId    String?     @db.Uuid
+  number    Int // unique per cafe among live rows (partial index)
+  label     String?
+  /// Unguessable 128-bit token embedded in the QR URL.
+  token     String      @unique
+  capacity  Int         @default(4)
+  /// Position on the floor plan as a percentage (0–100) of its width/height; null = not placed yet.
+  posX      Float?
+  posY      Float?
+  shape     TableShape  @default(SQUARE)
+  rotation  Int         @default(0)
+  status    TableStatus @default(FREE)
+  isActive  Boolean     @default(true)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  deletedAt DateTime?
+
+  cafe         Cafe             @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  zone         Zone?            @relation(fields: [zoneId], references: [id], onDelete: SetNull)
+  sessions     TableSession[]
+  requests     ServiceRequest[]
+  reservations Reservation[]
+
+  @@index([cafeId, status])
+  @@index([cafeId, zoneId])
+}
+
+/// Gallery photos shown on the public café page.
+model CafePhoto {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  cafeId     String   @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  /// Storage key (public/…), resolve with publicUrl().
+  storageKey String
+  caption    String?
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  cafe Cafe @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId, sortOrder])
+}
+
+/// A guest's booking for one table. Guests need no account: they confirm their phone with an OTP.
+/// Double-booking is impossible at the database level (exclusion constraint, see migration 3).
+model Reservation {
+  id            String            @id @default(uuid(7)) @db.Uuid
+  cafeId        String            @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  tableId       String            @db.Uuid
+  guestName     String
+  guestPhone    String
+  partySize     Int
+  startsAt      DateTime
+  endsAt        DateTime
+  status        ReservationStatus @default(PENDING)
+  note          String?
+  /// Shown to the guest when the café declines.
+  declineReason String?
+  /// SHA-256 of the secret in the guest's "manage my booking" link.
+  tokenHash     String            @unique
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  cafe  Cafe  @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  table Table @relation(fields: [tableId], references: [id], onDelete: NoAction)
+
+  @@index([cafeId, startsAt])
+  @@index([tableId, startsAt])
+}
+
+model TableSession {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  cafeId     String        @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  tableId    String        @db.Uuid
+  /// SHA-256 of the opaque token held in the guest's cookie. Invalid once the session is CLOSED.
+  tokenHash  String        @unique
+  status     SessionStatus @default(OPEN)
+  guestCount Int?
+  customerId String?       @db.Uuid
+  openedAt   DateTime      @default(now())
+  closedAt   DateTime?
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  cafe     Cafe             @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  table    Table            @relation(fields: [tableId], references: [id], onDelete: NoAction)
+  customer Customer?        @relation(fields: [customerId], references: [id])
+  orders   Order[]
+  bill     Bill?
+  feedback Feedback[]
+  requests ServiceRequest[]
+
+  @@index([cafeId, status])
+  @@index([tableId, status])
+}
+
+model ServiceRequest {
+  id         String             @id @default(uuid(7)) @db.Uuid
+  cafeId     String             @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  tableId    String             @db.Uuid
+  sessionId  String?            @db.Uuid
+  type       ServiceRequestType
+  resolvedAt DateTime?
+  createdAt  DateTime           @default(now())
+
+  cafe    Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  table   Table         @relation(fields: [tableId], references: [id], onDelete: NoAction)
+  session TableSession? @relation(fields: [sessionId], references: [id])
+
+  @@index([cafeId, resolvedAt])
+}
+
+// ───────────────────────────── Menu ─────────────────────────────
+
+model MenuCategory {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  cafeId    String    @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  name      String
+  nameKn    String?
+  sortOrder Int       @default(0)
+  isActive  Boolean   @default(true)
+  /// e.g. { "from": "07:00", "to": "11:30", "days": [1,2,3,4,5,6,0] }
+  schedule  Json?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  cafe  Cafe       @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  items MenuItem[]
+
+  @@index([cafeId, sortOrder])
+}
+
+model MenuItem {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  cafeId        String    @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  categoryId    String    @db.Uuid
+  name          String
+  nameKn        String?
+  description   String?
+  descriptionKn String?
+  imageUrl      String?
+  diet          Diet      @default(VEG)
+  pricePaise    Int
+  /// GST rate in basis points (500 = 5%).
+  taxBps        Int       @default(500)
+  prepMinutes   Int       @default(10)
+  tags          String[] // bestseller, spicy, new, chef_special
+  station       String? // kitchen station for KDS routing
+  isAvailable   Boolean   @default(true)
+  schedule      Json?
+  /// null = stock not tracked.
+  stockCount    Int?
+  lowStockAt    Int?
+  sortOrder     Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  cafe          Cafe                    @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  category      MenuCategory            @relation(fields: [categoryId], references: [id], onDelete: NoAction)
+  variants      ItemVariant[]
+  modifierLinks MenuItemModifierGroup[]
+  orderItems    OrderItem[]
+  priceHistory  PriceHistory[]
+
+  @@index([cafeId, categoryId, sortOrder])
+  @@index([cafeId, isAvailable])
+}
+
+model ItemVariant {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  cafeId     String   @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  itemId     String   @db.Uuid
+  name       String // Small / Medium / Large
+  nameKn     String?
+  pricePaise Int
+  isDefault  Boolean  @default(false)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  cafe       Cafe        @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  item       MenuItem    @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@index([cafeId, itemId])
+}
+
+model ModifierGroup {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  cafeId    String   @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  name      String // Extras, Sugar level…
+  nameKn    String?
+  minSelect Int      @default(0)
+  maxSelect Int      @default(1)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cafe      Cafe                    @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  modifiers Modifier[]
+  items     MenuItemModifierGroup[]
+
+  @@index([cafeId])
+}
+
+model Modifier {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  cafeId      String   @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  groupId     String   @db.Uuid
+  name        String
+  nameKn      String?
+  pricePaise  Int      @default(0)
+  isAvailable Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  cafe  Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  group ModifierGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId, groupId])
+}
+
+model MenuItemModifierGroup {
+  cafeId    String @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  itemId    String @db.Uuid
+  groupId   String @db.Uuid
+  sortOrder Int    @default(0)
+
+  cafe  Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  item  MenuItem      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  group ModifierGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, groupId])
+  @@index([cafeId])
+}
+
+model PriceHistory {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  cafeId      String   @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  itemId      String   @db.Uuid
+  oldPaise    Int
+  newPaise    Int
+  changedById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+
+  cafe      Cafe     @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  item      MenuItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  changedBy User?    @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([cafeId, itemId, createdAt])
+}
+
+// ───────────────────────────── Orders ─────────────────────────────
+
+model Order {
+  id             String      @id @default(uuid(7)) @db.Uuid
+  cafeId         String      @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  sessionId      String      @db.Uuid
+  /// Human-friendly sequential number per cafe (see Counter).
+  orderNo        Int
+  status         OrderStatus @default(NEW)
+  source         OrderSource @default(CUSTOMER)
+  customerId     String?     @db.Uuid
+  placedByName   String?
+  note           String?
+  cancelReason   String?
+  subtotalPaise  Int         @default(0)
+  /// Client-supplied key making "place order" safe to retry.
+  idempotencyKey String?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  cafe     Cafe         @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  session  TableSession @relation(fields: [sessionId], references: [id], onDelete: NoAction)
+  customer Customer?    @relation(fields: [customerId], references: [id])
+  items    OrderItem[]
+  feedback Feedback[]
+
+  @@unique([cafeId, orderNo])
+  @@unique([cafeId, idempotencyKey])
+  @@index([cafeId, status, createdAt])
+  @@index([sessionId])
+}
+
+model OrderItem {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  cafeId          String          @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  orderId         String          @db.Uuid
+  menuItemId      String?         @db.Uuid
+  variantId       String?         @db.Uuid
+  // Snapshots: later menu edits must never change historical bills.
+  nameSnapshot    String
+  variantSnapshot String?
+  diet            Diet            @default(VEG)
+  unitPricePaise  Int // base or variant price, excluding modifiers
+  modifiersPaise  Int             @default(0) // per-unit total of selected modifiers
+  taxBps          Int
+  quantity        Int
+  lineTotalPaise  Int // (unit + modifiers) * quantity
+  note            String?
+  station         String?
+  status          OrderItemStatus @default(NEW)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  cafe      Cafe                @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  order     Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem  MenuItem?           @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  variant   ItemVariant?        @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  modifiers OrderItemModifier[]
+
+  @@index([cafeId, orderId])
+  @@index([cafeId, status])
+}
+
+model OrderItemModifier {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  cafeId       String   @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  orderItemId  String   @db.Uuid
+  modifierId   String?  @db.Uuid
+  nameSnapshot String
+  pricePaise   Int
+  createdAt    DateTime @default(now())
+
+  cafe      Cafe      @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId, orderItemId])
+}
+
+// ───────────────────────────── Billing & payments ─────────────────────────────
+
+model Bill {
+  id                 String       @id @default(uuid(7)) @db.Uuid
+  cafeId             String       @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  sessionId          String       @unique @db.Uuid
+  /// Sequential per cafe, e.g. 000123. Unique with cafeId.
+  billNo             Int
+  status             BillStatus   @default(OPEN)
+  subtotalPaise      Int          @default(0)
+  discountType       DiscountType @default(NONE)
+  discountValue      Int          @default(0) // bps for PERCENT, paise for FLAT
+  discountPaise      Int          @default(0)
+  couponId           String?      @db.Uuid
+  serviceChargePaise Int          @default(0)
+  cgstPaise          Int          @default(0)
+  sgstPaise          Int          @default(0)
+  roundOffPaise      Int          @default(0)
+  tipPaise           Int          @default(0)
+  totalPaise         Int          @default(0)
+  paidPaise          Int          @default(0)
+  /// GST breakup per rate for the printed bill: [{ "rateBps": 500, "taxable": 0, "cgst": 0, "sgst": 0 }]
+  taxBreakup         Json         @default("[]")
+  customerName       String?
+  customerPhone      String?
+  /// The guest declined the (optional) service charge.
+  serviceChargeWaived Boolean     @default(false)
+  voidReason          String?
+  paidAt             DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  cafe     Cafe         @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  session  TableSession @relation(fields: [sessionId], references: [id], onDelete: NoAction)
+  coupon   Coupon?      @relation(fields: [couponId], references: [id])
+  payments Payment[]
+
+  @@unique([cafeId, billNo])
+  @@index([cafeId, status, createdAt])
+}
+
+model Payment {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  cafeId         String        @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  billId         String        @db.Uuid
+  mode           PaymentMode
+  status         PaymentStatus @default(PENDING)
+  amountPaise    Int
+  /// Gateway order/payment id (e.g. Razorpay).
+  providerRef    String?
+  idempotencyKey String?
+  meta           Json          @default("{}")
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  cafe Cafe @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
+
+  @@unique([cafeId, idempotencyKey])
+  @@unique([cafeId, providerRef])
+  @@index([cafeId, billId])
+  @@index([cafeId, createdAt])
+}
+
+model Coupon {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  cafeId           String       @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  code             String // unique per cafe among live rows (partial index)
+  type             DiscountType
+  value            Int // bps for PERCENT, paise for FLAT
+  minOrderPaise    Int          @default(0)
+  maxDiscountPaise Int?
+  validFrom        DateTime?
+  validUntil       DateTime?
+  usageLimit       Int?
+  usedCount        Int          @default(0)
+  isActive         Boolean      @default(true)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  deletedAt        DateTime?
+
+  cafe  Cafe   @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  bills Bill[]
+
+  @@index([cafeId, isActive])
+}
+
+// ───────────────────────────── Customers & feedback ─────────────────────────────
+
+model Customer {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  cafeId        String    @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  phone         String
+  name          String?
+  loyaltyPoints Int       @default(0)
+  visits        Int       @default(0)
+  lastVisitAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  cafe     Cafe           @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  sessions TableSession[]
+  orders   Order[]
+  feedback Feedback[]
+
+  @@unique([cafeId, phone])
+}
+
+model Feedback {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  cafeId     String   @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  sessionId  String?  @db.Uuid
+  orderId    String?  @db.Uuid
+  customerId String?  @db.Uuid
+  rating     Int // 1..5 (checked in DB)
+  comment    String?
+  reply      String?
+  createdAt  DateTime @default(now())
+
+  cafe     Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  session  TableSession? @relation(fields: [sessionId], references: [id])
+  order    Order?        @relation(fields: [orderId], references: [id])
+  customer Customer?     @relation(fields: [customerId], references: [id])
+
+  @@index([cafeId, createdAt])
+}
+
+// ───────────────────────────── Staff, printers ─────────────────────────────
+
+model StaffShift {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  cafeId           String    @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  userId           String    @db.Uuid
+  startedAt        DateTime  @default(now())
+  endedAt          DateTime?
+  openingCashPaise Int       @default(0)
+  closingCashPaise Int?
+  note             String?
+
+  cafe Cafe @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId, userId, startedAt])
+}
+
+model PrinterConfig {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  cafeId         String            @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  name           String
+  kind           PrinterKind       @default(THERMAL_80)
+  connection     PrinterConnection @default(AGENT)
+  /// BILL or KITCHEN
+  purpose        String            @default("BILL")
+  /// Agent-side addressing, e.g. { "type": "lan", "host": "192.168.1.50", "port": 9100 } or { "type": "usb" }
+  target         Json              @default("{}")
+  /// SHA-256 of the per-printer-agent device token.
+  agentTokenHash String?           @unique
+  isDefault      Boolean           @default(false)
+  lastSeenAt     DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  cafe Cafe       @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  jobs PrintJob[]
+
+  @@index([cafeId])
+}
+
+/// Work queue for the counter-PC print agent. `data` is base64 ESC/POS.
+model PrintJob {
+  id        String         @id @default(uuid(7)) @db.Uuid
+  cafeId    String         @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  printerId String         @db.Uuid
+  kind      String // BILL | KOT | TEST
+  data      String
+  status    PrintJobStatus @default(QUEUED)
+  attempts  Int            @default(0)
+  error     String?
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  cafe    Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  printer PrinterConfig @relation(fields: [printerId], references: [id], onDelete: Cascade)
+
+  @@index([printerId, status, createdAt])
+}
+
+// ───────────────────────────── Support, notifications, audit ─────────────────────────────
+
+model SupportTicket {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  cafeId      String       @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  createdById String?      @db.Uuid
+  subject     String
+  status      TicketStatus @default(OPEN)
+  priority    Int          @default(0)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  cafe      Cafe            @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  createdBy User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  messages  TicketMessage[]
+
+  @@index([cafeId, status])
+  @@index([status, updatedAt])
+}
+
+model TicketMessage {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  cafeId    String   @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  ticketId  String   @db.Uuid
+  authorId  String?  @db.Uuid
+  fromAdmin Boolean  @default(false)
+  body      String
+  createdAt DateTime @default(now())
+
+  cafe   Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+}
+
+model Notification {
+  id        String              @id @default(uuid(7)) @db.Uuid
+  /// NULL for platform-level notifications.
+  cafeId    String?             @db.Uuid
+  userId    String?             @db.Uuid
+  channel   NotificationChannel
+  template  String
+  recipient String
+  payload   Json                @default("{}")
+  status    NotificationStatus  @default(QUEUED)
+  error     String?
+  sentAt    DateTime?
+  readAt    DateTime?
+  createdAt DateTime            @default(now())
+
+  cafe Cafe? @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId, createdAt])
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  /// The cafe the action concerned (NULL for pure platform actions).
+  cafeId         String?  @db.Uuid
+  actorId        String?  @db.Uuid
+  actorRole      Role?
+  /// Set when a super admin acted while impersonating an owner.
+  impersonatedBy String?  @db.Uuid
+  action         String // e.g. "cafe.approve", "order.cancel"
+  entity         String?
+  entityId       String?
+  meta           Json     @default("{}")
+  ip             String?
+  userAgent      String?
+  createdAt      DateTime @default(now())
+
+  cafe  Cafe? @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([cafeId, createdAt])
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
+}
+
+/// Per-cafe monotonically increasing counters (order numbers, bill numbers).
+model Counter {
+  cafeId String @default(dbgenerated("(current_setting('app.cafe_id'::text, true))::uuid")) @db.Uuid
+  key    String
+  value  Int    @default(0)
+
+  cafe Cafe @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+
+  @@id([cafeId, key])
+}

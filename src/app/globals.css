@@ -1,0 +1,214 @@
+@import "tailwindcss";
+
+/* ───────────────────────── CafeOS design tokens ─────────────────────────
+   Palette: warm cream surfaces, cherry/burgundy brand, espresso ink.
+   Semantic tokens (background, primary, …) follow the shadcn/ui naming so
+   generated components pick the theme up automatically.
+   A cafe can override --primary at runtime (customer menu & bills). */
+
+:root {
+  /* Raw scales */
+  --cream-50: #fffcf6;
+  --cream-100: #fbf5ea;
+  --cream-200: #f3eada;
+  --cream-300: #e8dac1;
+  --cream-400: #d4c2a0;
+
+  --cherry-50: #fceff1;
+  --cherry-100: #f7dadf;
+  --cherry-200: #edb4be;
+  --cherry-300: #dd7f8f;
+  --cherry-400: #c44a60;
+  --cherry-500: #b02a44;
+  --cherry-600: #9b1b30;
+  --cherry-700: #7f1526;
+  --cherry-800: #5e0f1d;
+  --cherry-900: #3f0a14;
+
+  --ink-900: #2a1a17;
+  --ink-700: #4a3631;
+  --ink-500: #6e5a52;
+  --ink-400: #8f7c73;
+  --ink-300: #b5a59b;
+
+  --gold-500: #c8963e;
+
+  /* Semantic */
+  --background: var(--cream-100);
+  --foreground: var(--ink-900);
+  --card: var(--cream-50);
+  --card-foreground: var(--ink-900);
+  --popover: var(--cream-50);
+  --popover-foreground: var(--ink-900);
+  --primary: var(--cherry-600);
+  --primary-foreground: #fffaf3;
+  --secondary: var(--cream-200);
+  --secondary-foreground: var(--ink-700);
+  --muted: var(--cream-200);
+  --muted-foreground: var(--ink-500);
+  --accent: var(--cherry-50);
+  --accent-foreground: var(--cherry-800);
+  --border: var(--cream-300);
+  --input: var(--cream-400);
+  --ring: var(--cherry-400);
+  --destructive: #b42318;
+  --destructive-foreground: #fff;
+  --success: #2f7d4f;
+  --warning: #b7791f;
+
+  --radius: 0.75rem;
+  --shadow-card: 0 1px 2px rgb(74 40 30 / 0.06), 0 10px 28px -14px rgb(74 40 30 / 0.22);
+  --shadow-pop: 0 2px 4px rgb(74 40 30 / 0.08), 0 24px 48px -16px rgb(74 40 30 / 0.3);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+
+  --color-cream-50: var(--cream-50);
+  --color-cream-100: var(--cream-100);
+  --color-cream-200: var(--cream-200);
+  --color-cream-300: var(--cream-300);
+  --color-cream-400: var(--cream-400);
+  --color-cherry-50: var(--cherry-50);
+  --color-cherry-100: var(--cherry-100);
+  --color-cherry-200: var(--cherry-200);
+  --color-cherry-300: var(--cherry-300);
+  --color-cherry-400: var(--cherry-400);
+  --color-cherry-500: var(--cherry-500);
+  --color-cherry-600: var(--cherry-600);
+  --color-cherry-700: var(--cherry-700);
+  --color-cherry-800: var(--cherry-800);
+  --color-cherry-900: var(--cherry-900);
+  --color-ink-900: var(--ink-900);
+  --color-ink-700: var(--ink-700);
+  --color-ink-500: var(--ink-500);
+  --color-ink-400: var(--ink-400);
+  --color-ink-300: var(--ink-300);
+  --color-gold-500: var(--gold-500);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --shadow-card: var(--shadow-card);
+  --shadow-pop: var(--shadow-pop);
+
+  --font-sans: var(--font-manrope), "Noto Sans Kannada", system-ui, sans-serif;
+  --font-serif: var(--font-fraunces), "Noto Serif Kannada", Georgia, serif;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv11", "ss01";
+  }
+  h1, h2, h3 {
+    font-family: var(--font-serif);
+    letter-spacing: -0.015em;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--cherry-200);
+    color: var(--cherry-900);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Hide scrollbars on horizontally scrolling chip rows */
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* ── Customer pages: each café's accent colour, plus a dark theme ──────────── */
+.guest {
+  --brand: #9b1b30;
+  --cherry-50: color-mix(in srgb, var(--brand) 8%, #fff);
+  --cherry-100: color-mix(in srgb, var(--brand) 16%, #fff);
+  --cherry-200: color-mix(in srgb, var(--brand) 32%, #fff);
+  --cherry-300: color-mix(in srgb, var(--brand) 52%, #fff);
+  --cherry-400: color-mix(in srgb, var(--brand) 76%, #fff);
+  --cherry-500: color-mix(in srgb, var(--brand) 90%, #fff);
+  --cherry-600: var(--brand);
+  --cherry-700: color-mix(in srgb, var(--brand) 82%, #000);
+  --cherry-800: color-mix(in srgb, var(--brand) 62%, #000);
+  --primary: var(--brand);
+  --ring: var(--cherry-400);
+  --accent: var(--cherry-50);
+  --accent-foreground: var(--cherry-800);
+  background: var(--background);
+  color: var(--foreground);
+}
+.guest.dark {
+  color-scheme: dark;
+  --cream-50: #241a18;
+  --cream-100: #17100f;
+  --cream-200: #2f2321;
+  --cream-300: #3d2f2b;
+  --cream-400: #57443e;
+  --ink-900: #f6eee3;
+  --ink-700: #e3d6c8;
+  --ink-500: #bfaea2;
+  --ink-400: #a08e83;
+  --ink-300: #7c6b62;
+  --cherry-50: color-mix(in srgb, var(--brand) 26%, #17100f);
+  --cherry-100: color-mix(in srgb, var(--brand) 42%, #17100f);
+  --background: var(--cream-100);
+  --foreground: var(--ink-900);
+  --card: var(--cream-50);
+  --card-foreground: var(--ink-900);
+  --popover: var(--cream-50);
+  --popover-foreground: var(--ink-900);
+  --secondary: var(--cream-200);
+  --secondary-foreground: var(--ink-700);
+  --muted: var(--cream-200);
+  --muted-foreground: var(--ink-500);
+  --accent: var(--cherry-50);
+  --accent-foreground: #fff;
+  --border: var(--cream-300);
+  --input: var(--cream-400);
+}
+/* Accent-coloured text has to be light on a dark surface. */
+.guest.dark :is(.text-cherry-600, .text-cherry-700, .text-cherry-800, .text-cherry-900, .text-primary) {
+  color: color-mix(in srgb, var(--brand) 38%, #fff);
+}
+
+@media print {
+  @page { margin: 12mm; }
+}
